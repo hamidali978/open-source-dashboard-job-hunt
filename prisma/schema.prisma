@@ -1,0 +1,264 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+// ---------- Enums ----------
+
+enum ApplicationStatus {
+  WISHLIST
+  APPLIED
+  SCREENING
+  INTERVIEW
+  OFFER
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+  GHOSTED
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum ContactType {
+  RECRUITER
+  HIRING_MANAGER
+  REFERRAL
+  PEER
+  OTHER
+}
+
+enum ConnectionStatus {
+  NOT_CONNECTED
+  REQUEST_SENT
+  CONNECTED
+  IN_CONVERSATION
+}
+
+enum Channel {
+  LINKEDIN
+  EMAIL
+  PHONE
+  WHATSAPP
+  MEETING
+  OTHER
+}
+
+enum EventType {
+  INTERVIEW
+  CALL
+  MEETING
+  NETWORKING
+  OTHER
+}
+
+enum Recurrence {
+  DAILY
+  WEEKDAYS
+  CUSTOM
+  ONCE
+}
+
+// ---------- Single-user settings (one document, id = "singleton") ----------
+
+model Settings {
+  id                     String   @id @map("_id")
+  dailyApplicationGoal   Int      @default(5)
+  meetingReminderMinutes Int[]    @default([60, 15])
+  followUpReminderTime   String   @default("09:00") // HH:mm, Asia/Dubai
+  notificationsEnabled   Boolean  @default(true)
+  soundEnabled           Boolean  @default(true)
+  aiEnabled              Boolean  @default(true) // optional AI Career Assistant module
+  updatedAt              DateTime @updatedAt
+}
+
+// ---------- Core entities ----------
+
+model Company {
+  id           String        @id @default(auto()) @map("_id") @db.ObjectId
+  name         String        @unique
+  website      String?
+  linkedin     String?
+  careersUrl   String?
+  location     String?
+  industry     String?
+  priority     Priority      @default(MEDIUM)
+  priorityRank Int           @default(2) // LOW=1 MEDIUM=2 HIGH=3; enums sort alphabetically in MongoDB
+  notes        String?
+  applications Application[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@index([priorityRank, name])
+}
+
+model Application {
+  id               String                   @id @default(auto()) @map("_id") @db.ObjectId
+  company          String
+  companyId        String? @db.ObjectId
+  companyRef       Company?                 @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  title            String
+  location         String?
+  salary           String?
+  jobUrl           String?
+  source           String?
+  appliedDate      DateTime?
+  status           ApplicationStatus        @default(APPLIED)
+  followUpDate     DateTime?
+  recruiterName    String?
+  recruiterEmail   String?
+  recruiterPhone   String?
+  recruiterLinkedin String?
+  notes            String?
+  statusEvents     ApplicationStatusEvent[]
+  events           Event[]
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+
+  @@index([status])
+  @@index([appliedDate])
+  @@index([followUpDate])
+  @@index([companyId])
+  @@index([updatedAt])
+}
+
+model ApplicationStatusEvent {
+  id            String            @id @default(auto()) @map("_id") @db.ObjectId
+  applicationId String @db.ObjectId
+  application   Application       @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  status        ApplicationStatus
+  createdAt     DateTime          @default(now())
+
+  @@index([applicationId])
+  @@index([status, createdAt])
+}
+
+model Contact {
+  id               String           @id @default(auto()) @map("_id") @db.ObjectId
+  name             String
+  role             String?
+  company          String?
+  type             ContactType      @default(RECRUITER)
+  email            String?
+  phone            String?
+  linkedin         String?
+  connectionStatus ConnectionStatus @default(NOT_CONNECTED)
+  nextFollowUp     DateTime?
+  lastContactedAt  DateTime?
+  notes            String?
+  interactions     Interaction[]
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@index([nextFollowUp])
+  @@index([connectionStatus])
+  @@index([name])
+}
+
+model Interaction {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  contactId  String @db.ObjectId
+  contact    Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  channel    Channel  @default(LINKEDIN)
+  summary    String
+  occurredAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+
+  @@index([contactId, occurredAt])
+}
+
+model Event {
+  id            String       @id @default(auto()) @map("_id") @db.ObjectId
+  title         String
+  type          EventType    @default(INTERVIEW)
+  startsAt      DateTime
+  endsAt        DateTime?
+  location      String?
+  notes         String?
+  applicationId String? @db.ObjectId
+  application   Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([startsAt])
+  @@index([applicationId])
+}
+
+model RoutineTask {
+  id          String              @id @default(auto()) @map("_id") @db.ObjectId
+  title       String
+  notes       String?
+  recurrence  Recurrence          @default(DAILY)
+  daysOfWeek  Int[] // 0 = Sunday … 6 = Saturday (used when CUSTOM)
+  onceDate    DateTime? // used when ONCE
+  remindAt    String? // HH:mm, Asia/Dubai
+  active      Boolean             @default(true)
+  sortOrder   Int                 @default(0)
+  planId      String?             @db.ObjectId // set when the task was created from an imported plan
+  completions RoutineCompletion[]
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([active, sortOrder])
+  @@index([planId])
+}
+
+/// A routine/plan the user pasted or uploaded (e.g. written in ChatGPT). The assistant answers routine questions from this text.
+model RoutinePlan {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  title      String
+  sourceText String
+  createdAt  DateTime @default(now())
+}
+
+model RoutineCompletion {
+  id          String      @id @default(auto()) @map("_id") @db.ObjectId
+  taskId      String @db.ObjectId
+  task        RoutineTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  date        DateTime
+  completedAt DateTime    @default(now())
+
+  @@unique([taskId, date])
+  @@index([date])
+}
+
+// ---------- AI Career Assistant (optional module; nothing in the core app reads these) ----------
+
+enum AssistantRole {
+  USER
+  ASSISTANT
+}
+
+/// Single-user career profile used to personalise answers, messages and job analysis (id = "singleton").
+model Profile {
+  id              String   @id @map("_id")
+  fullName        String?
+  headline        String? // e.g. "Senior Accountant · ACCA"
+  summary         String?
+  skills          String[]
+  yearsExperience Int?
+  targetRoles     String?
+  currentLocation String?
+  visaStatus      String?
+  expectedSalary  String?
+  resumeText      String?
+  updatedAt       DateTime @updatedAt
+}
+
+model AssistantMessage {
+  id        String        @id @default(auto()) @map("_id") @db.ObjectId
+  role      AssistantRole
+  task      String? // chat | priorities | recruiter_message | analyze_job
+  content   String
+  provider  String? // which provider produced an ASSISTANT message
+  createdAt DateTime      @default(now())
+
+  @@index([createdAt])
+}
